@@ -65,6 +65,46 @@ pip install -r simulator/requirements.txt
 python simulator/load_simulator.py --base-url http://localhost:8080 --riders 100 --orders 200
 ```
 
+## Live Deployment
+
+- **API Base URL**: `https://tomato-live-app.onrender.com`
+- **Health Check**: `https://tomato-live-app.onrender.com/actuator/health`
+- **Swagger UI**: `https://tomato-live-app.onrender.com/docs`
+
+## Test Logins & Actor Seeding
+
+- **Bootstrap Admin** (configured via `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` env vars; defaults in `.env.example`):
+  - Email: `admin@tomatolive.local`
+  - Password: `ChangeMeAdmin123!`
+- **Eval Actor Seeding** (enabled when `EVAL_ENABLED=true`):
+  - `POST /api/eval/actors` creates fresh riders, restaurants (with server-priced menu items), and customers near a coordinate and returns ready-to-use JWT tokens.
+- **Self-Registration**: `POST /api/auth/register` (`CUSTOMER`, `RESTAURANT`, or `RIDER`).
+
+## Feature Status
+
+| Area | Status |
+| :--- | :--- |
+| M1 Auth, JWT, RBAC, validation, uniform error JSON, `/docs` | Complete |
+| M2 Order state machine (`PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED` + cancel) & `Idempotency-Key` | Complete |
+| M3 Rider locations (5s Redis GEO pings, `last_seen` ZSET, 60s offline detection) | Complete |
+| M4 Async RabbitMQ dispatch, 30s timeout, reassignment, concurrency-safe locking | Complete |
+| M5 Live tracking (SSE `GET /api/orders/{id}/track`, Haversine ETA, heartbeats) | Complete |
+| M6 Payment webhook (raw-body HMAC-SHA256, replay window, event dedupe, amount check) | Complete |
+| M7 AI support (`POST /api/support/ask` with 5 real backend tools + deterministic fallback + delay categories) | Complete |
+| G1 Integration & concurrency race tests (`TomatoLiveIntegrationTest`) | Complete |
+| G2 Load simulator (`simulator/load_simulator.py` — 100 riders, 200 orders) | Complete |
+| Bonus: Multi-order route batching, surge-aware assignment, rate limiting | Not implemented |
+
+## AI Usage Log
+
+- **Tools used**: AI coding assistant for scaffolding boilerplate, reviewing concurrency/transaction boundaries, and generating test cases.
+- **Key fixes made during review**:
+  - Wrapped `OFFLINE -> ONLINE` DB transition in `RiderLocationService` inside `TransactionTemplate(PROPAGATION_REQUIRES_NEW)` to avoid `TransactionRequiredException` on 5s pings.
+  - Replaced `@Transactional` self-invocation in `DispatchOutboxPublisher` with `TransactionTemplate(PROPAGATION_REQUIRES_NEW)`.
+  - Fixed `RiderLocationService` Redis GEO distance conversion and `GeoLocation` type mismatch.
+  - Tuned Dockerfile JVM flags (`-XX:+UseSerialGC`, capped heap/metaspace) to fit within Render Free Tier's 512 MB RAM limit and removed deprecated `-XX:+ZGenerational`.
+- **Verification**: Ran `mvn test` (14 unit tests passing), verified syntax on `simulator/load_simulator.py`, and executed a 13-step end-to-end live smoke test against `https://tomato-live-app.onrender.com`.
+
 ## Notes & Environment Status
 
 - Docker image targets exact **Java 23** (`eclipse-temurin:23-jdk` / `eclipse-temurin:23-jre`).

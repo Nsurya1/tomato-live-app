@@ -71,7 +71,32 @@ PostgreSQL—not Redis—is the final authority for assignment and capacity:
 - PostgreSQL is updated only on rare `OFFLINE ↔ ONLINE` state transitions and throttled 60-second historical breadcrumbs.
 - A scheduled sweeper scans `riders:last_seen` for scores older than 60s, removes stale riders from `riders:geo`, and marks them `OFFLINE` in batch.
 
-## 5. Deployment Topology
+## 5. Data Model Summary
+
+Normalized PostgreSQL schema managed via Flyway (`src/main/resources/db/migration/V1__init_schema.sql`):
+
+| Table(s) | Purpose & Key Constraints |
+| :--- | :--- |
+| `users`, `refresh_tokens` | Accounts, roles (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`), hashed rotating refresh tokens |
+| `customers`, `restaurants`, `menu_items`, `riders` | Actor profiles; `riders` enforces `CHECK (active_order_count >= 0 AND active_order_count <= capacity)` |
+| `orders`, `order_items`, `order_status_history` | Order lifecycle, server-calculated totals, immutable status audit trail |
+| `idempotency_records` | `UNIQUE (customer_id, idempotency_key)` + canonical request hash for conflict detection |
+| `payments`, `payment_webhook_events` | Payment status per order + `UNIQUE (event_id)` for webhook replay/duplicate protection |
+| `rider_offers`, `rider_assignments`, `dispatch_attempts` | Partial unique indexes guaranteeing at most 1 `PENDING` offer, 1 `ACCEPTED` offer, and 1 `ACTIVE` assignment per order |
+| `outbox_events` | Transactional outbox guaranteeing `ORDER_READY` events survive transient RabbitMQ outages |
+| `rider_locations` | Throttled historical GPS breadcrumbs (60s sampling, never written on every 5s ping) |
+
+## 6. Key Engineering Trade-Offs
+
+| Decision | Chosen Approach | Trade-Off |
+| :--- | :--- | :--- |
+| Architecture | Modular monolith (`com.tomato.live.*`) | Simpler deploy, transactions, and debugging for 50k orders/day vs. microservices network overhead |
+| Assignment correctness | PostgreSQL `FOR UPDATE` + partial unique indexes | Slight lock contention per order/rider in exchange for strict zero double-assignment guarantees |
+| Location storage | Redis GEO + `last_seen` ZSET (60s offline) | Sub-millisecond writes & radius search; PostgreSQL only gets sampled history |
+| Live tracking transport | Server-Sent Events (SSE) | Simpler HTTP/TLS/reconnect semantics than WebSockets for one-way server→customer updates; currently in-memory registry (add Redis Pub/Sub for multi-instance scale) |
+| AI support | Configurable LLM + deterministic tool fallback | Always grounded and functional even without an external AI API key |
+
+## 7. Deployment Topology
 
 `docker-compose.yml` provisions:
 - `postgres:16-alpine` (persistent volume, Flyway-managed schema)
